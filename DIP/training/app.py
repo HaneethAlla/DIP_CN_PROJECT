@@ -315,8 +315,8 @@ def run_analysis(pipeline, image_bytes, image_name, profile_name, suffix):
     }
 
 
-def show_fog_comparison(analysis, image_bytes, image_name, suffix):
-    if st.button("Run Fog prediction"):
+def show_fog_comparison(analysis, image_bytes, image_name, suffix, image_index):
+    if st.button("Run Fog prediction", key=f"manual_fog_{image_index}"):
         analysis.pop("manual_fog", None)
         try:
             pipeline = load_pipeline()
@@ -338,8 +338,8 @@ def show_fog_comparison(analysis, image_bytes, image_name, suffix):
             show_top3(fog["top3"])
 
 
-def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
-    section("3. Image Quality Assessment")
+def show_quality(analysis, image_name):
+    section("Image Quality Assessment")
     rows = [
         {"Quality feature": label, "Value": analysis["features"][key]}
         for key, (label, _) in FEATURES.items()
@@ -366,8 +366,10 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
             f"dataset severity **{demo_severity}**."
         )
 
+
+def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix, image_index):
     edge = analysis["edge"]
-    section("4. Learned Edge/Fog Routing")
+    section("Learned Edge/Fog Routing")
     local = analysis["action"] == "local"
     source = "Edge INT8" if local else "Fog ensemble"
     route = "LOCAL" if local else "OFFLOAD"
@@ -377,8 +379,7 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
     else:
         st.caption("Image quality → Edge INT8 → Learned policy → Localhost TCP → Fog ensemble")
 
-    section("5. Final WBC Classification Result")
-    st.info("Research use only. This experimental prediction is not a medical diagnosis.")
+    section("Final WBC Classification Result")
     fog = analysis["fog"]
     final = edge if local else fog
     if final is None:
@@ -396,7 +397,7 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
         )
 
     if local:
-        show_fog_comparison(analysis, image_bytes, image_name, suffix)
+        show_fog_comparison(analysis, image_bytes, image_name, suffix, image_index)
 
     with st.expander("Edge prediction used for routing"):
         st.caption("The learned policy uses the Edge INT8 prediction for every image.")
@@ -406,7 +407,9 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
         edge_time.metric("Edge inference", milliseconds(edge["latency_ms"]))
         show_top3(edge["top3"])
 
-    section("6. Performance and Communication")
+    show_quality(analysis, image_name)
+
+    section("Performance and Communication")
     st.caption(f"Predefined network profile · {selected_profile}")
     edge_timing, fog_timing, pipeline_timing = st.columns(3)
     edge_timing.metric("Edge inference", milliseconds(edge["latency_ms"]))
@@ -440,6 +443,46 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix):
         integrity.metric("TCP image integrity", "Verified")
 
 
+def prepare_image(image_bytes):
+    with Image.open(io.BytesIO(image_bytes)) as check:
+        image_format = check.format
+        width, height = check.size
+        if image_format not in {"JPEG", "PNG"}:
+            raise ValueError("Choose a JPEG or PNG image.")
+        if min(width, height) < 10:
+            raise ValueError("The image must be at least 10 × 10 pixels.")
+        check.verify()
+    with Image.open(io.BytesIO(image_bytes)) as original:
+        preview = original.convert("RGB")
+        preview.thumbnail((300, 240))
+    suffix = ".png" if image_format == "PNG" else ".jpg"
+    return preview, f"{width} × {height} px · {image_format}", suffix
+
+
+def analyze_batch(images, profile_name):
+    try:
+        pipeline = load_pipeline()
+    except Exception as error:
+        st.error(f"Unable to initialize the Edge and Fog models or the TCP server. {error}")
+        return {}
+
+    results = {}
+    valid_images = [(index, image) for index, image in enumerate(images) if "error" not in image]
+    progress = st.progress(0, text=f"Analyzing {len(valid_images)} images…")
+    for completed, (index, image) in enumerate(valid_images, start=1):
+        try:
+            analysis = run_analysis(
+                pipeline, image["bytes"], image["name"], profile_name, image["suffix"],
+            )
+        except Exception as error:
+            results[index] = {"error": f"Image analysis failed. {error}"}
+        else:
+            results[index] = {"analysis": analysis}
+        progress.progress(completed / len(valid_images), text=f"Analyzed {completed} of {len(valid_images)}")
+    progress.empty()
+    return results
+
+
 section("1. Network Configuration")
 selected_profile = st.selectbox(
     "Network profile",
@@ -448,63 +491,65 @@ selected_profile = st.selectbox(
 )
 profile_name = PROFILES[selected_profile]
 
-section("2. Upload WBC Image")
-uploaded_file = st.file_uploader("Choose a WBC image", type=["jpg", "jpeg", "png"])
-st.session_state.setdefault("wbc_analysis", None)
+section("2. Upload WBC Images")
+max_images = 5
+uploaded_files = st.file_uploader(
+    f"Choose up to {max_images} WBC images", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+)
+st.session_state.setdefault("wbc_batch", None)
 
-if uploaded_file is None:
-    st.session_state.wbc_analysis = None
-    st.info("Upload a JPG or PNG image to continue.")
+if not uploaded_files:
+    st.session_state.wbc_batch = None
+elif len(uploaded_files) > max_images:
+    st.session_state.wbc_batch = None
+    st.error(f"You selected {len(uploaded_files)} images. Remove images until {max_images} or fewer remain.")
 else:
-    image_bytes = uploaded_file.getvalue()
-    image_name = uploaded_file.name
-    input_key = (hashlib.sha256(image_bytes).hexdigest(), image_name, profile_name)
-    saved = st.session_state.wbc_analysis
-    if saved is not None and saved["key"] != input_key:
-        st.session_state.wbc_analysis = None
-
-    try:
-        with Image.open(io.BytesIO(image_bytes)) as check:
-            image_format = check.format
-            if image_format not in {"JPEG", "PNG"}:
-                raise ValueError("Choose a JPEG or PNG image.")
-            if min(check.size) < 10:
-                raise ValueError("The image must be at least 10 × 10 pixels.")
-            check.verify()
-        with Image.open(io.BytesIO(image_bytes)) as original:
-            image = original.convert("RGB")
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
-        st.session_state.wbc_analysis = None
-        st.error(f"Unable to read the uploaded image. {error}")
-    else:
-        suffix = ".png" if image_format == "PNG" else ".jpg"
-        preview = image.copy()
-        preview.thumbnail((300, 240))
-        with st.container(border=True):
-            preview_column, file_column = st.columns(2)
-            preview_column.image(preview, caption="Uploaded WBC image")
-            file_column.text(image_name)
-            file_column.write(f"{image.width} × {image.height} px · {image_format}")
-            file_column.caption(f"RGB preview · {len(image_bytes):,d} bytes")
-        if st.button("Analyze Image", type="primary"):
-            st.session_state.wbc_analysis = None
+    images = [{"name": upload.name, "bytes": upload.getvalue()} for upload in uploaded_files]
+    batch_key = (profile_name, tuple(
+        (image["name"], hashlib.sha256(image["bytes"]).hexdigest()) for image in images
+    ))
+    batch = st.session_state.wbc_batch
+    if batch is None or batch["key"] != batch_key:
+        for image in images:
             try:
-                pipeline = load_pipeline()
-            except Exception as error:
-                st.error(f"Unable to initialize the Edge and Fog models or the TCP server. {error}")
+                preview, dimensions, suffix = prepare_image(image["bytes"])
+            except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+                image["error"] = f"Unable to read the uploaded image. {error}"
             else:
-                try:
-                    result = run_analysis(pipeline, image_bytes, image_name, profile_name, suffix)
-                except Exception as error:
-                    st.error(f"Image analysis failed. {error}")
-                else:
-                    st.session_state.wbc_analysis = {"key": input_key, "result": result}
+                image.update(preview=preview, dimensions=dimensions, suffix=suffix)
+        previews = [{key: value for key, value in image.items() if key != "bytes"} for image in images]
+        batch = {"key": batch_key, "previews": previews, "results": {}}
+        st.session_state.wbc_batch = batch
+    for image, details in zip(images, batch["previews"]):
+        image.update(details)
 
-        if st.session_state.wbc_analysis is not None:
-            show_analysis(
-                st.session_state.wbc_analysis["result"], selected_profile,
-                image_bytes, image_name, suffix,
-            )
+    valid_count = sum("error" not in image for image in images)
+    button_label = "Analyze image" if valid_count == 1 else f"Analyze {valid_count} images"
+    if st.button(button_label, type="primary", disabled=valid_count == 0):
+        batch["results"] = analyze_batch(images, profile_name)
+
+    tabs = st.tabs([f"Image {index}" for index in range(1, len(images) + 1)])
+    for index, (tab, image) in enumerate(zip(tabs, images)):
+        with tab:
+            st.text(image["name"])
+            if "error" in image:
+                st.error(image["error"])
+                continue
+            with st.container(border=True):
+                preview_column, file_column = st.columns(2)
+                preview_column.image(image["preview"])
+                file_column.write(image["dimensions"])
+                file_column.caption(f"Original upload · {len(image['bytes']):,d} bytes")
+            result = batch["results"].get(index)
+            if result is None:
+                continue
+            if "error" in result:
+                st.error(result["error"])
+            else:
+                show_analysis(
+                    result["analysis"], selected_profile, image["bytes"], image["name"],
+                    image["suffix"], index,
+                )
 
 st.divider()
 st.caption(
