@@ -122,6 +122,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 st.title("WBC Classification | Edge–Fog AI")
+st.caption("Made by A. Haneeth and Nivrutha Varshini · IIIT Raichur")
 
 st.write(
     "13-class white blood cell classification using image quality "
