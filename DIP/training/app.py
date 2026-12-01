@@ -339,7 +339,7 @@ def show_fog_comparison(analysis, image_bytes, image_name, suffix, image_index):
 
 
 def show_quality(analysis, image_name):
-    section("Image Quality Assessment")
+    section("2. Image Quality Assessment")
     rows = [
         {"Quality feature": label, "Value": analysis["features"][key]}
         for key, (label, _) in FEATURES.items()
@@ -368,8 +368,10 @@ def show_quality(analysis, image_name):
 
 
 def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix, image_index):
+    show_quality(analysis, image_name)
+
     edge = analysis["edge"]
-    section("Learned Edge/Fog Routing")
+    section("3. Learned Edge/Fog Routing")
     local = analysis["action"] == "local"
     source = "Edge INT8" if local else "Fog ensemble"
     route = "LOCAL" if local else "OFFLOAD"
@@ -379,7 +381,7 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix, i
     else:
         st.caption("Image quality → Edge INT8 → Learned policy → Localhost TCP → Fog ensemble")
 
-    section("Final WBC Classification Result")
+    section("4. Final WBC Classification Result")
     fog = analysis["fog"]
     final = edge if local else fog
     if final is None:
@@ -407,9 +409,7 @@ def show_analysis(analysis, selected_profile, image_bytes, image_name, suffix, i
         edge_time.metric("Edge inference", milliseconds(edge["latency_ms"]))
         show_top3(edge["top3"])
 
-    show_quality(analysis, image_name)
-
-    section("Performance and Communication")
+    section("5. Performance and Communication")
     st.caption(f"Predefined network profile · {selected_profile}")
     edge_timing, fog_timing, pipeline_timing = st.columns(3)
     edge_timing.metric("Edge inference", milliseconds(edge["latency_ms"]))
@@ -491,8 +491,8 @@ selected_profile = st.selectbox(
 )
 profile_name = PROFILES[selected_profile]
 
-section("2. Upload WBC Images")
-max_images = 5
+section("Upload WBC Images")
+max_images = 10
 uploaded_files = st.file_uploader(
     f"Choose up to {max_images} WBC images", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
 )

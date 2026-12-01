@@ -186,8 +186,8 @@ python -m streamlit run DIP/training/app.py
 ```
 
 The app shows a heuristic estimate of image appearance and degradation severity.
-Upload up to five JPG or PNG images and analyze them together. Each image has
-its own results tab.
+Upload up to ten JPG or PNG images and analyze them together. Each image has
+its own results tab, starting with image quality assessment.
 When an uploaded filename matches a dataset image ID, it also shows the manifest
 class and severity. If the learned policy selects Edge, select **Run Fog prediction**
 to compare it with the Fog ensemble on the same image. Demo images are kept
